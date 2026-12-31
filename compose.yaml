@@ -1,0 +1,99 @@
+# CVE-2026-87902 Lab — Vulnerable vs Fixed WordPress
+#
+# Vulnerable (7.0.2): http://localhost:8081
+# Fixed     (7.1.2): http://localhost:8082
+#
+# Both containers have the same prerequisites (PEAR, register_argc_argv,
+# page-templates dir, /flag).  The ONLY difference is the WordPress version,
+# proving that the fix is in WordPress code.
+#
+# Usage:
+#   docker compose up -d
+#   # Install WordPress via browser on both :8081 and :8082
+#   python3 script_github.py --url http://localhost:8081 --mode rce --cmd "whoami"
+#   python3 script_github.py --url http://localhost:8082 --mode rce --cmd "whoami"
+
+services:
+  db-vuln:
+    image: docker.io/library/mariadb:11.4
+    environment:
+      MARIADB_DATABASE: wordpress
+      MARIADB_USER: wpuser
+      MARIADB_PASSWORD: labpassword
+      MARIADB_ROOT_PASSWORD: rootpassword
+    volumes:
+      - db_vuln_data:/var/lib/mysql
+    networks:
+      - vuln_net
+
+  wp-vuln:
+    image: docker.io/library/wordpress:7.0.2-php8.3-apache
+    depends_on:
+      - db-vuln
+    ports:
+      - "127.0.0.1:8081:80"
+    environment:
+      WORDPRESS_DB_HOST: db-vuln
+      WORDPRESS_DB_USER: wpuser
+      WORDPRESS_DB_PASSWORD: labpassword
+      WORDPRESS_DB_NAME: wordpress
+    entrypoint:
+      - /bin/bash
+      - -c
+      - |
+        # Prerequisites for CVE-2026-87902
+        echo 'register_argc_argv = On' > /usr/local/etc/php/conf.d/zz-lab.ini
+        mkdir -p /var/www/html/wp-content/themes/twentytwentyfive/page-templates
+        echo 'M2CYSEC{lfi_via_page_template_traversal}' > /flag && chmod 644 /flag
+        exec docker-entrypoint.sh apache2-foreground
+    networks:
+      - vuln_net
+      - web_vuln
+
+  db-fixed:
+    image: docker.io/library/mariadb:11.4
+    environment:
+      MARIADB_DATABASE: wordpress
+      MARIADB_USER: wpuser
+      MARIADB_PASSWORD: labpassword
+      MARIADB_ROOT_PASSWORD: rootpassword
+    volumes:
+      - db_fixed_data:/var/lib/mysql
+    networks:
+      - fixed_net
+
+  wp-fixed:
+    image: docker.io/library/wordpress:7.1.2-php8.3-apache
+    depends_on:
+      - db-fixed
+    ports:
+      - "127.0.0.1:8082:80"
+    environment:
+      WORDPRESS_DB_HOST: db-fixed
+      WORDPRESS_DB_USER: wpuser
+      WORDPRESS_DB_PASSWORD: labpassword
+      WORDPRESS_DB_NAME: wordpress
+    entrypoint:
+      - /bin/bash
+      - -c
+      - |
+        # Same prerequisites — only WordPress version differs
+        echo 'register_argc_argv = On' > /usr/local/etc/php/conf.d/zz-lab.ini
+        mkdir -p /var/www/html/wp-content/themes/twentytwentyfive/page-templates
+        echo 'M2CYSEC{lfi_via_page_template_traversal}' > /flag && chmod 644 /flag
+        exec docker-entrypoint.sh apache2-foreground
+    networks:
+      - fixed_net
+      - web_fixed
+
+networks:
+  vuln_net:
+    internal: true
+  fixed_net:
+    internal: true
+  web_vuln:
+  web_fixed:
+
+volumes:
+  db_vuln_data:
+  db_fixed_data:
