@@ -33,12 +33,73 @@ executes with the privileges of the web-server account (`www-data`).
 
 ## Prerequisites
 
-| Prerequisite | Why |
-|---|---|
-| PEAR installed (`pearcmd.php`) | File-write gadget via `config-create` |
-| `register_argc_argv = On` (web SAPI) | Query string parsed as CLI args for PEAR |
-| `page-templates/` dir in active theme | Traversal anchor (`page-templates/../../../...`) |
-| At least one published page | Template resolution trigger |
+All four conditions must be met for the exploit to work. The `compose.yaml`
+sets up the first three automatically; the fourth is created during WordPress
+installation.
+
+### 1. PEAR installed (`/usr/local/lib/php/pearcmd.php`)
+
+PEAR (PHP Extension and Application Repository) ships with many PHP
+distributions, including the official `php:*-apache` Docker images.
+The file `pearcmd.php` is a CLI tool that accepts commands through `argv`.
+
+In this exploit, **PEAR is abused as a file-write gadget**: the
+`config-create` command takes a root path and an output file path.
+It serializes the root path — which contains our injected PHP code —
+into a valid `.php` file on disk. This turns a read-only LFI into
+arbitrary file creation.
+
+```
+pearcmd.php config-create /<php_payload> /var/www/html/shell.php
+```
+
+### 2. `register_argc_argv = On` (Apache/web SAPI)
+
+By default, PHP's CLI parses the query string into `$argc`/`$argv`, but
+the web SAPI (Apache module) does **not** — unless `register_argc_argv`
+is explicitly set to `On` in `php.ini`.
+
+When enabled, PHP splits the URL query string on `+` characters and
+populates `$argv`. This is what allows `pearcmd.php` — designed for CLI
+use — to receive our `config-create` command through a web request:
+
+```
+GET /?+config-create+/<payload>+/output.php
+                ↓ register_argc_argv=On ↓
+$argv = ["", "config-create", "/<payload>", "/output.php"]
+```
+
+Without this setting, `$argv` is empty and PEAR does nothing.
+
+### 3. `page-templates/` directory in the active theme
+
+WordPress's template hierarchy looks for `page-{slug}.php` in the theme
+directory. The path traversal injects `../` sequences into the slug to
+escape the theme root:
+
+```
+page-templates/../../../../../../../usr/local/lib/php/pearcmd.php
+```
+
+For the `../` traversal to resolve, **the starting directory must actually
+exist on the filesystem**. If `page-templates/` does not exist in the
+active theme, the OS cannot traverse `..` from it and the include fails
+silently.
+
+The `compose.yaml` creates this directory via the entrypoint:
+```bash
+mkdir -p /var/www/html/wp-content/themes/twentytwentyfive/page-templates
+```
+
+### 4. At least one published page
+
+WordPress's page-template resolution only triggers when loading a
+**published page**. The exploit sends `page_id=N` in the POST body to
+make WordPress enter the template resolution code path where the
+`pagename` parameter (containing the traversal) is processed.
+
+WordPress creates a "Sample Page" (id=2) during installation, which
+is sufficient.
 
 ## Quick Start
 
